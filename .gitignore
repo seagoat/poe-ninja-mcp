@@ -6,3 +6,8 @@ cache/
 __pycache__/
 *.pyc
 .data/
+
+# The release bundle is checked in on purpose (consumers install it prebuilt).
+!release/dist/
+!release/dist/**
+
