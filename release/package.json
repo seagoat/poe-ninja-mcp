@@ -1,0 +1,17 @@
+{
+  "name": "poe-ninja-mcp",
+  "version": "0.1.0",
+  "description": "PoE1 & PoE2 Meta Benchmark MCP: poe.ninja public meta overviews, multi-stage PoB/pobb.in benchmark library, cohort consensus heatmaps, and 4-dimension structured character diffs.",
+  "type": "module",
+  "main": "release/dist/index.mjs",
+  "bin": {
+    "poe-ninja-mcp": "release/dist/index.mjs"
+  },
+  "files": [
+    "release"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

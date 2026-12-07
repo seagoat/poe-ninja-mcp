@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "description": "PoE1 & PoE2 Meta Benchmark MCP: poe.ninja public meta overviews, multi-stage PoB/pobb.in benchmark library, cohort consensus heatmaps, and 4-dimension structured character diffs.",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "release/dist/index.mjs",
   "bin": {
-    "poe-ninja-mcp": "dist/index.js"
+    "poe-ninja-mcp": "release/dist/index.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -19,6 +19,15 @@
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
-    "typescript": "^5.8.2"
+    "typescript": "^5.8.2",
+    "esbuild": "^0.25.0"
+  },
+  "files": [
+    "release"
+  ],
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }
