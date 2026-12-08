@@ -22666,22 +22666,32 @@ var NinjaPublicClient = class {
         );
       }
     } else {
-      const primary = allLeagues.find(
-        (l) => l.leagueUrl && !["standard", "hardcore"].includes(l.leagueUrl.toLowerCase()) && !l.hardcore
-      );
-      if (primary?.leagueUrl) {
-        const base = primary.leagueUrl.toLowerCase();
+      const isPrivateOrEvent = (l) => l.category === 2 || /^pl\d+/i.test(l.leagueUrl ?? "") || /qualifier/i.test(l.leagueUrl ?? "");
+      const isStandard = (l) => ["standard", "hardcore"].includes((l.leagueUrl ?? "").toLowerCase());
+      const officialChallenge = allLeagues.filter((l) => l.leagueUrl && !isStandard(l) && !isPrivateOrEvent(l) && !l.hardcore).sort((a, b) => Number(b.total ?? 0) - Number(a.total ?? 0));
+      const activeOfficial = officialChallenge.find((l) => (l.statistics?.length ?? 0) > 0);
+      if (activeOfficial?.leagueUrl) {
+        const base = activeOfficial.leagueUrl.toLowerCase();
         matched = opts.includeHardcoreAndSsf !== false ? allLeagues.filter((l) => {
           const u = (l.leagueUrl ?? "").toLowerCase();
           return u === base || u === `${base}hc` || u === `${base}ssf` || u === `${base}hcssf`;
-        }) : [primary];
+        }) : [activeOfficial];
       } else {
-        matched = allLeagues.slice(0, 4);
+        const withStats = allLeagues.filter((l) => (l.statistics?.length ?? 0) > 0 && Number(l.total ?? 0) >= 100).sort((a, b) => Number(b.total ?? 0) - Number(a.total ?? 0)).slice(0, 3);
+        const topOfficial = officialChallenge.slice(0, 1);
+        matched = [...withStats, ...topOfficial].filter(
+          (l, i, arr) => arr.findIndex((x) => x.leagueUrl === l.leagueUrl) === i
+        );
+        if (matched.length === 0) matched = allLeagues.slice(0, 4);
       }
     }
     const ascFilter = opts.ascendancy?.trim().toLowerCase();
     return matched.map((lb) => {
       const totalBuilds = Number(lb.total ?? 0);
+      const isPrivate = lb.category === 2 || /^pl\d+/i.test(lb.leagueUrl ?? "");
+      const isArchived = lb.status === 1 && (lb.statistics?.length ?? 0) === 0;
+      const baseName = String(lb.leagueName ?? lb.leagueUrl ?? "Unknown");
+      const displayName = isPrivate ? `${baseName} [\u9884\u70ED/\u79C1\u670D]` : isArchived ? `${baseName} [\u4E0A\u5B63\u5F52\u6863 \xB7 \u5F85\u65B0\u5B63\u5F00\u699C]` : baseName;
       const stats = (lb.statistics ?? []).filter((s) => !ascFilter || (s.class ?? "").toLowerCase().includes(ascFilter)).map((s) => {
         const pct = Number(s.percentage ?? 0);
         return {
@@ -22694,7 +22704,7 @@ var NinjaPublicClient = class {
       });
       return {
         game: opts.game,
-        leagueName: String(lb.leagueName ?? lb.leagueUrl ?? "Unknown"),
+        leagueName: displayName,
         leagueUrl: String(lb.leagueUrl ?? ""),
         hardcore: Boolean(lb.hardcore),
         totalBuilds,
@@ -22788,28 +22798,42 @@ var NinjaPublicClient = class {
       });
     }
     const onlyPobb = opts.onlyWithPobbIn !== false;
-    let filtered = onlyPobb ? guides.filter((g) => Boolean(g.pobbInUrl)) : guides;
+    let baseList = onlyPobb ? guides.filter((g) => Boolean(g.pobbInUrl)) : guides;
+    let filtered = baseList;
+    let fallbackUsed = null;
     if (opts.skillQuery?.trim()) {
       const tokens = opts.skillQuery.toLowerCase().split(/[\s,/|+-]+/).map((t) => t.trim()).filter((t) => t.length >= 2);
-      const exactMatches = filtered.filter((g) => {
+      const exactMatches = baseList.filter((g) => {
         const hay = `${g.title} ${g.tags.join(" ")} ${g.author ?? ""}`.toLowerCase();
         return tokens.every((t) => hay.includes(t));
       });
       if (exactMatches.length > 0) {
         filtered = exactMatches;
       } else if (tokens.length > 1) {
-        const partial2 = filtered.filter((g) => {
+        const partial2 = baseList.filter((g) => {
           const hay = `${g.title} ${g.tags.join(" ")}`.toLowerCase();
           return tokens.some((t) => hay.includes(t));
         });
-        if (partial2.length > 0) filtered = partial2;
+        if (partial2.length > 0) {
+          filtered = partial2;
+        } else {
+          filtered = baseList;
+          fallbackUsed = "ascendancy_top";
+        }
+      } else if (baseList.length > 0) {
+        filtered = baseList;
+        fallbackUsed = "ascendancy_top";
       }
     }
-    filtered.sort((a, b) => b.popularityScore - a.popularityScore);
+    filtered.sort((a, b) => {
+      if (Boolean(a.pobbInUrl) !== Boolean(b.pobbInUrl)) return a.pobbInUrl ? -1 : 1;
+      return b.popularityScore - a.popularityScore;
+    });
     return {
       url: pageUrl,
       fromCache,
       fetchedAt,
+      fallbackUsed,
       guides: filtered.slice(0, Math.min(Math.max(opts.limit ?? 12, 1), 40))
     };
   }
