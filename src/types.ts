@@ -250,3 +250,5 @@ export interface CohortConsensusReport {
   spectres: ConsensusEntry[];
   topPassiveNodes: Array<ConsensusEntry & { nodeId: number; nameCn: string | null }>;
 }
+
+export type DiscoverBuildPreset = 'sleeper' | 'league_start' | 'boss_killer' | 'hc_tank';

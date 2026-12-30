@@ -375,7 +375,18 @@ export function createNinjaMcpServer(runtime: NinjaServerRuntime): McpServer {
       inputSchema: {
         game: gameEnum,
         ascendancy: z.string().optional().describe('Ascendancy name, e.g. Necromancer'),
-        skillQuery: z.string().optional().describe('Skill or archetype keyword, e.g. Animate Weapon'),
+        skillQuery: z
+          .string()
+          .optional()
+          .describe('Skill or archetype keyword, supports inline !negation e.g. "Animate Weapon !Mageblood"'),
+        exclude: z
+          .array(z.string())
+          .optional()
+          .describe('Terms/uniques/skills to exclude (case-insensitive), e.g. ["Mageblood","Headhunter"]'),
+        preset: z
+          .enum(['sleeper', 'league_start', 'boss_killer', 'hc_tank'])
+          .optional()
+          .describe('Optional scenario preset: sleeper (off-meta budget) | league_start | boss_killer | hc_tank'),
         onlyWithPobbIn: z.boolean().optional().describe('Only return entries with direct pobb.in links (default: true)'),
         limit: z.number().int().min(1).max(30).optional(),
         autoImportTop: z
@@ -395,6 +406,8 @@ export function createNinjaMcpServer(runtime: NinjaServerRuntime): McpServer {
           game,
           ascendancy: args.ascendancy,
           skillQuery: args.skillQuery,
+          exclude: args.exclude,
+          preset: args.preset,
           onlyWithPobbIn: args.onlyWithPobbIn ?? true,
           limit: args.limit ?? 12,
           forceRefresh: Boolean(args.forceRefresh)

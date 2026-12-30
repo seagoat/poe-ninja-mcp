@@ -1,5 +1,6 @@
 import { DiskTtlCache, PoliteHttpClient } from './cache.js';
 import type {
+  DiscoverBuildPreset,
   DiscoveredBuildGuide,
   GameId,
   NinjaLeagueInfo,
@@ -82,6 +83,171 @@ interface RawBuildIndexState {
       trend?: number;
     }>;
   }>;
+}
+
+const CHASE_UNIQUE_TERMS = ['mageblood', 'headhunter', 'mirror', 'original sin', 'nimis', 'temporalis', 'astramentis'];
+
+/**
+ * Parse a query string that may contain inline `!term` negations
+ * (e.g. `spark !mageblood !headhunter`) into positive include tokens and
+ * normalized lowercase exclude terms.
+ */
+export function parseDiscoverQuery(
+  skillQuery?: string,
+  explicitExclude?: string[]
+): { includeTokens: string[]; excludeTerms: string[] } {
+  const includeTokens: string[] = [];
+  const excludeTerms: string[] = [];
+
+  if (skillQuery?.trim()) {
+    const rawParts = skillQuery
+      .trim()
+      .split(/[\s,/|+]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    for (const part of rawParts) {
+      if (part.startsWith('!') && part.length > 2) {
+        excludeTerms.push(part.slice(1).toLowerCase());
+      } else if (!part.startsWith('!') && part.length >= 2) {
+        includeTokens.push(part.toLowerCase());
+      }
+    }
+  }
+  for (const ex of explicitExclude ?? []) {
+    const clean = ex.trim().replace(/^!+/, '').toLowerCase();
+    if (clean.length >= 2 && !excludeTerms.includes(clean)) {
+      excludeTerms.push(clean);
+    }
+  }
+  return { includeTokens, excludeTerms };
+}
+
+function guideHaystack(g: DiscoveredBuildGuide): string {
+  return `${g.title} ${g.tags.join(' ')} ${g.author ?? ''}`.toLowerCase();
+}
+
+function presetBonus(g: DiscoveredBuildGuide, preset?: DiscoverBuildPreset | null): number {
+  if (!preset) return 0;
+  const hay = guideHaystack(g);
+  switch (preset) {
+    case 'league_start': {
+      let score = 0;
+      if (/\b(?:league\s*start|starter|budget|zero\s*to\s*hero|leveling|ssf|cheap|low\s*budget)\b/i.test(hay)) {
+        score += 10000;
+      }
+      if (CHASE_UNIQUE_TERMS.some((t) => hay.includes(t))) score -= 20000;
+      return score;
+    }
+    case 'boss_killer': {
+      let score = 0;
+      if (/\b(?:boss|uber|pinnacle|single\s*target|arbiter|maven|shaper|elder|sirus|bosser)\b/i.test(hay)) {
+        score += 10000;
+      }
+      return score;
+    }
+    case 'hc_tank': {
+      let score = 0;
+      if (/\b(?:hc|hardcore)\b/i.test(hay)) score += 10000;
+      if (/\b(?:tank|tanky|immortal|facetank|defensive|survivable)\b/i.test(hay)) score += 8000;
+      if (/\b(?:block|max\s*hit|armour|es\s*stack)\b/i.test(hay)) score += 5000;
+      if (/\bssf\b/i.test(hay)) score += 3000;
+      if (/\bglass\s*cannon\b/i.test(hay)) score -= 8000;
+      return score;
+    }
+    case 'sleeper': {
+      // Off-meta high-value: exclude mega-chase items and favor mid-popularity verified guides
+      let score = 0;
+      if (CHASE_UNIQUE_TERMS.some((t) => hay.includes(t))) score -= 20000;
+      if (/\b(?:budget|starter|ssf|all[\s-]*content|endgame)\b/i.test(hay)) score += 3000;
+      // Sweet spot: solid popularity without being an over-saturated top-1 meta magnet
+      if (g.popularityScore > 0 && g.popularityScore < 50000) score += 5000;
+      return score;
+    }
+    default:
+      return 0;
+  }
+}
+
+export function filterAndRankDiscoveredGuides(
+  guides: DiscoveredBuildGuide[],
+  opts: {
+    skillQuery?: string;
+    exclude?: string[];
+    preset?: DiscoverBuildPreset;
+    onlyWithPobbIn?: boolean;
+    limit?: number;
+  }
+): {
+  guides: DiscoveredBuildGuide[];
+  fallbackUsed: 'ascendancy_top' | null;
+  appliedExclude: string[];
+  appliedPreset: DiscoverBuildPreset | null;
+} {
+  const onlyPobb = opts.onlyWithPobbIn !== false;
+  const { includeTokens, excludeTerms } = parseDiscoverQuery(opts.skillQuery, opts.exclude);
+  const preset = opts.preset ?? null;
+
+  // For league_start / sleeper, auto-exclude explicit Mageblood / Headhunter / Mirror chase guides
+  const effectiveExclude = [...excludeTerms];
+  if (preset === 'league_start' || preset === 'sleeper') {
+    for (const term of ['mageblood', 'headhunter', 'mirror']) {
+      if (!effectiveExclude.includes(term)) effectiveExclude.push(term);
+    }
+  }
+
+  let baseList = onlyPobb ? guides.filter((g) => Boolean(g.pobbInUrl)) : [...guides];
+  if (effectiveExclude.length > 0) {
+    baseList = baseList.filter((g) => {
+      const hay = guideHaystack(g);
+      return !effectiveExclude.some((term) => hay.includes(term));
+    });
+  }
+
+  let filtered = baseList;
+  let fallbackUsed: 'ascendancy_top' | null = null;
+
+  if (includeTokens.length > 0) {
+    const exactMatches = baseList.filter((g) => {
+      const hay = guideHaystack(g);
+      return includeTokens.every((t) => hay.includes(t));
+    });
+    if (exactMatches.length > 0) {
+      filtered = exactMatches;
+    } else if (includeTokens.length > 1) {
+      const partial = baseList.filter((g) => {
+        const hay = `${g.title} ${g.tags.join(' ')}`.toLowerCase();
+        return includeTokens.some((t) => hay.includes(t));
+      });
+      if (partial.length > 0) {
+        filtered = partial;
+      } else {
+        filtered = baseList;
+        fallbackUsed = 'ascendancy_top';
+      }
+    } else if (baseList.length > 0) {
+      filtered = baseList;
+      fallbackUsed = 'ascendancy_top';
+    }
+  }
+
+  filtered.sort((a, b) => {
+    if (Boolean(a.pobbInUrl) !== Boolean(b.pobbInUrl)) return a.pobbInUrl ? -1 : 1;
+    const pa = presetBonus(a, preset);
+    const pb = presetBonus(b, preset);
+    if (pa !== pb) return pb - pa;
+    if (preset === 'sleeper') {
+      // Among equal preset tier, prefer mid-tier popularity over mega-meta outliers
+      return a.popularityScore - b.popularityScore;
+    }
+    return b.popularityScore - a.popularityScore;
+  });
+
+  return {
+    guides: filtered.slice(0, Math.min(Math.max(opts.limit ?? 12, 1), 40)),
+    fallbackUsed,
+    appliedExclude: effectiveExclude,
+    appliedPreset: preset
+  };
 }
 
 export class NinjaPublicClient {
@@ -290,6 +456,8 @@ export class NinjaPublicClient {
     game: GameId;
     ascendancy?: string;
     skillQuery?: string;
+    exclude?: string[];
+    preset?: DiscoverBuildPreset;
     onlyWithPobbIn?: boolean;
     limit?: number;
     forceRefresh?: boolean;
@@ -298,6 +466,8 @@ export class NinjaPublicClient {
     fromCache: boolean;
     fetchedAt: string;
     fallbackUsed?: 'ascendancy_top' | null;
+    appliedExclude?: string[];
+    appliedPreset?: DiscoverBuildPreset | null;
     guides: DiscoveredBuildGuide[];
   }> {
     const slug = opts.ascendancy
@@ -388,55 +558,22 @@ export class NinjaPublicClient {
       });
     }
 
-    const onlyPobb = opts.onlyWithPobbIn !== false;
-    let baseList = onlyPobb ? guides.filter((g) => Boolean(g.pobbInUrl)) : guides;
-    let filtered = baseList;
-    let fallbackUsed: 'ascendancy_top' | null = null;
-
-    if (opts.skillQuery?.trim()) {
-      const tokens = opts.skillQuery
-        .toLowerCase()
-        .split(/[\s,/|+-]+/)
-        .map((t) => t.trim())
-        .filter((t) => t.length >= 2);
-      const exactMatches = baseList.filter((g) => {
-        const hay = `${g.title} ${g.tags.join(' ')} ${g.author ?? ''}`.toLowerCase();
-        return tokens.every((t) => hay.includes(t));
-      });
-      if (exactMatches.length > 0) {
-        filtered = exactMatches;
-      } else if (tokens.length > 1) {
-        // Fallback 1: match any meaningful keyword (e.g. "Animate Weapon" or "Oil Grenade" or "Flameblast")
-        const partial = baseList.filter((g) => {
-          const hay = `${g.title} ${g.tags.join(' ')}`.toLowerCase();
-          return tokens.some((t) => hay.includes(t));
-        });
-        if (partial.length > 0) {
-          filtered = partial;
-        } else {
-          // Fallback 2: keep the ascendancy's top-ranked popular guides so niche skills still get ranked references
-          filtered = baseList;
-          fallbackUsed = 'ascendancy_top';
-        }
-      } else if (baseList.length > 0) {
-        // Single skill keyword missed -> fall back to ascendancy top popularity list
-        filtered = baseList;
-        fallbackUsed = 'ascendancy_top';
-      }
-    }
-
-    // Sort: pobb.in live links first (if mixed), then by popularity descending
-    filtered.sort((a, b) => {
-      if (Boolean(a.pobbInUrl) !== Boolean(b.pobbInUrl)) return a.pobbInUrl ? -1 : 1;
-      return b.popularityScore - a.popularityScore;
+    const ranked = filterAndRankDiscoveredGuides(guides, {
+      skillQuery: opts.skillQuery,
+      exclude: opts.exclude,
+      preset: opts.preset,
+      onlyWithPobbIn: opts.onlyWithPobbIn,
+      limit: opts.limit
     });
 
     return {
       url: pageUrl,
       fromCache,
       fetchedAt,
-      fallbackUsed,
-      guides: filtered.slice(0, Math.min(Math.max(opts.limit ?? 12, 1), 40))
+      fallbackUsed: ranked.fallbackUsed,
+      appliedExclude: ranked.appliedExclude,
+      appliedPreset: ranked.appliedPreset,
+      guides: ranked.guides
     };
   }
 
